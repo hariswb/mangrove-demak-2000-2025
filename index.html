@@ -186,7 +186,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/geotiff@2.1.3/dist-browser/geotiff.js"></script>
 <script src="https://unpkg.com/georaster@1.6.0/dist/georaster.browser.bundle.min.js"></script>
-<script src="https://unpkg.com/georaster-layer-for-leaflet@4.1.2/dist/v3/webpack/bundle/georaster-layer-for-leaflet.min.js"></script>
 
 <script>
 // ── Config ──────────────────────────────────────────────────────────────────
@@ -219,14 +218,6 @@ L.tileLayer(
     subdomains: 'abcd', maxZoom: 19,
   }
 ).addTo(map);
-
-// ── Color function ────────────────────────────────────────────────────────────
-function pixelValuesToColorFn(values) {
-  const v = values[0];
-  const c = COLOR_LOOKUP[v];
-  if (!c) return null;
-  return `rgba(${c[0]},${c[1]},${c[2]},0.82)`;
-}
 
 // ── Legend ────────────────────────────────────────────────────────────────────
 const LegendControl = L.Control.extend({
@@ -323,19 +314,51 @@ async function loadGeoTIFF(year) {
 const layers = {};
 let activeYear = 2000;
 
-function buildLayer(georaster, visible) {
-  return new GeoRasterLayer({
-    georaster,
-    opacity: visible ? 0.82 : 0,
-    pixelValuesToColorFn,
-    resolution: 256,
+function renderToCanvas(georaster) {
+  const { width, height, values } = georaster;
+  const canvas = document.createElement('canvas');
+  canvas.width  = width;
+  canvas.height = height;
+  const ctx  = canvas.getContext('2d');
+  const img  = ctx.createImageData(width, height);
+  const data = img.data;
+  const band = values[0];
+  let i = 0;
+  for (let r = 0; r < height; r++) {
+    const row = band[r];
+    for (let c = 0; c < width; c++) {
+      const rgb = COLOR_LOOKUP[row[c]];
+      if (rgb) {
+        data[i]     = rgb[0];
+        data[i + 1] = rgb[1];
+        data[i + 2] = rgb[2];
+        data[i + 3] = 210;   // 0.82 * 255, baked into pixels
+      }
+      // else: alpha stays 0 (transparent) for nodata
+      i += 4;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function buildOverlay(georaster, visible) {
+  const canvas  = renderToCanvas(georaster);
+  const dataUrl = canvas.toDataURL('image/png');
+  const bounds  = L.latLngBounds(
+    [georaster.ymin, georaster.xmin],
+    [georaster.ymax, georaster.xmax]
+  );
+  return L.imageOverlay(dataUrl, bounds, {
+    opacity:     visible ? 1 : 0,
+    interactive: false,
     attribution: 'Pantau Mangrove ID · Remote Sensing',
   });
 }
 
 function showYear(year) {
   YEARS.forEach(y => {
-    if (layers[y]) layers[y].setOpacity(y === year ? 0.82 : 0);
+    if (layers[y]) layers[y].setOpacity(y === year ? 1 : 0);
   });
 
   activeYear = year;
@@ -358,14 +381,18 @@ function showYear(year) {
       loadGeoTIFF(2023),
     ]);
 
-    // Build both layers and add to map (opacity controls visibility)
-    layers[2000] = buildLayer(gr2000, true);
-    layers[2023] = buildLayer(gr2023, false);
+    // Build both overlays and add to map (opacity controls visibility)
+    layers[2000] = buildOverlay(gr2000, true);
+    layers[2023] = buildOverlay(gr2023, false);
     layers[2000].addTo(map);
     layers[2023].addTo(map);
 
     // Fit map to raster extent
-    map.fitBounds(layers[2000].getBounds(), { animate: false });
+    const initialBounds = L.latLngBounds(
+      [gr2000.ymin, gr2000.xmin],
+      [gr2000.ymax, gr2000.xmax]
+    );
+    map.fitBounds(initialBounds, { animate: false });
 
     // Sync UI to initial year
     showYear(2000);
